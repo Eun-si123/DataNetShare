@@ -13,8 +13,8 @@ permissions:
 
 # Guards duplicate jobs on the same ref, not external autonomous coders.
 concurrency:
-  group: agent-inspection-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: agent-inspection-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   inspect:
@@ -35,7 +35,7 @@ jobs:
           node scripts/check-commit-identity.mjs
 
       - name: Exercise discovery, receipt, and conflict checks
-        run: python3 -m unittest discover -s scripts -p 'test_agent_ops.py' -v
+        run: python3 -m unittest discover -s scripts -p 'test_agent_ops*.py' -v
       - name: Discover candidates and live overlapping PRs (read-only)
         if: github.event_name != 'pull_request'
         env:
