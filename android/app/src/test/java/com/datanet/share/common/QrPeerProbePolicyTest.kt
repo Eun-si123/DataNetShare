@@ -27,6 +27,47 @@ class QrPeerProbePolicyTest {
         assertEquals(QrPeerProbePolicy.MAX_ATTEMPTS - 1, waits)
     }
 
+    @Test fun cancellationDuringFailedConnectSkipsBackoffAndFurtherAttempts() {
+        var attempts = 0
+        var waits = 0
+        var stopped = false
+        assertFalse(QrPeerProbePolicy.reachable(
+            connect = {
+                attempts++
+                stopped = true
+                throw IOException("synthetic link teardown")
+            },
+            cancelled = { stopped },
+            delay = { waits++ }
+        ))
+        assertEquals(1, attempts)
+        assertEquals(0, waits)
+    }
+
+    @Test fun cancellationDuringBackoffPreventsTheNextConnectionAttempt() {
+        var attempts = 0
+        var waits = 0
+        var stopped = false
+        assertFalse(QrPeerProbePolicy.reachable(
+            connect = { attempts++; throw IOException("synthetic transient failure") },
+            cancelled = { stopped },
+            delay = { waits++; stopped = true }
+        ))
+        assertEquals(1, attempts)
+        assertEquals(1, waits)
+    }
+
+    @Test fun cancellationDuringSuccessfulConnectDoesNotReportReady() {
+        var stopped = false
+        var attempts = 0
+        assertFalse(QrPeerProbePolicy.reachable(
+            connect = { attempts++; stopped = true },
+            cancelled = { stopped },
+            delay = { fail("successful connect must not wait") }
+        ))
+        assertEquals(1, attempts)
+    }
+
     @Test fun platformRuntimeFailureStopsWithoutRetryOrUncaughtWorkerException() {
         var attempts = 0
         assertFalse(QrPeerProbePolicy.reachable(
