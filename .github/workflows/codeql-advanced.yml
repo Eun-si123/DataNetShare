@@ -77,13 +77,7 @@ jobs:
       - name: Install Android SDK 35 for Kotlin compilation
         if: matrix.language == 'java-kotlin'
         shell: bash
-        run: |
-          set -euo pipefail
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          sdk_manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
-          test -n "$sdk_manager"
-          "$sdk_manager" --install 'platforms;android-35' 'build-tools;35.0.0'
-          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+        run: bash scripts/ensure_android_sdk_35.sh
 
       - name: Initialize CodeQL (language-specific build mode)
         uses: github/codeql-action/init@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
