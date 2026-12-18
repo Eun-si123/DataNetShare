@@ -80,7 +80,7 @@ jobs:
         run: bash scripts/ensure_android_sdk_35.sh
 
       - name: Initialize CodeQL (language-specific build mode)
-        uses: github/codeql-action/init@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/init@ae92842b0e1a71cb1096410484456aebdbfe6541 # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
