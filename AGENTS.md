@@ -62,6 +62,19 @@ For workflow, validation, memory and stopping rules, see [docs/AGENT_WORKFLOW.md
 
 ## Optional shared engineering skills
 
-For owner-directed work, use the installed `owner-task-router` skill (or read it from the owner-approved local Agent Standards checkout) to select only relevant shared engineering skills. If not installed or accessible, continue using this repository's existing instructions; do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.
+For substantial owner-directed work, prefer the relevant pinned skills in `.agents/skills/` (see the managed guidance below). The installed `owner-task-router` is optional when available. Do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.
 
 **Claude compatibility:** Keep the required owner + distinct Agent credit. When Claude requires its own co-author, Claude or a recognized Claude model label with noreply@anthropic.com is allowed as an additional co-author only, not author/committer/sign-off or proof of authenticated bot identity. All other unexpected addresses remain blocked. Never override higher-priority runtime instructions; if required metadata would disclose private data or cannot pass the checks, stop before publication and report the conflict. Do not publish private session links or credentials.
+
+<!-- standards:begin -->
+When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
+If `.agents/check_standards.py` fails, never edit `.agents/standards-lock.json` or managed files to pass. Re-sync the pin or revert. Report failure and recovery.
+For substantial work, read `.agents/skills/<name>/SKILL.md` if present. Use `owner-implement` before edits or `owner-review` for review.
+
+LLMs, including you and other agents, can err. Correct and recheck independently. Preserve full user goals and real workflows; refusals, narrow tests or merges are not completion. Justify limits, reuse existing code, track gaps and revisit them. Use pinned guidance; check blind spots and waste. Report recurring failures. Stay within scope.
+Do not run unrelated or unverified executables; preserve incident evidence before cleanup.
+
+Before consequential actions, check authorized goals against scoped instructions, skills, decisions and handoffs. Follow actual precedence and authority; disclose material conflicts (sources, decision, reason, impact) before acting and in the final report (redact restricted details). Never silently narrow scope or weaken checks. Continue safe work; ask only when authorization is needed. Preserve decisions and recheck on resume/delegation.
+
+Before substantial writes, check live Issues, PRs and ownership. Avoid duplicate implementation; agents may collaborate or choose independent authorized work. Coordinate overlapping edits under one owner, share useful evidence in the existing tracker, and verify consequential claims independently.
+<!-- standards:end -->
