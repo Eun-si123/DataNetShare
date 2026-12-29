@@ -48,7 +48,7 @@ def belongs(filename, prefixes):
 
 def changed(base):
     # Triple-dot uses the merge base; shallow/local clones without it fail closed.
-    return [p for p in git('diff', '--name-only', f'{base}...HEAD', '--').splitlines() if p]
+    return nul_git_paths('diff', '--name-only', '-z', '--no-renames', f'{base}...HEAD', '--')
 
 
 def age_and_changes(area, paths, receipt):
@@ -59,7 +59,7 @@ def age_and_changes(area, paths, receipt):
         return None, 'invalid-receipt'
     if subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', sha, 'HEAD'], capture_output=True).returncode:
         return None, 'nonancestor-or-missing-commit'
-    count = len([p for p in git('diff', '--name-only', sha, 'HEAD', '--', *paths).splitlines() if belongs(p, paths)])
+    count = sum(belongs(p, paths) for p in nul_git_paths('diff', '--name-only', '-z', '--no-renames', sha, 'HEAD', '--', *paths))
     return count, None
 
 
@@ -124,7 +124,7 @@ def open_prs(repo):
     raise RuntimeError('Open PR list truncated; fail closed')
 
 
-def pr_areas(repo, prs, cfg):
+def pr_areas(repo, prs, cfg, *, detail_area=None):
     """Classify both sides of open PR changes, refusing incomplete metadata."""
     occupied = {area: [] for area in cfg['areas']}
     for pr in prs:
@@ -151,15 +151,48 @@ def pr_areas(repo, prs, cfg):
         if not files:
             raise RuntimeError(f'PR #{pr["number"]} file list is empty; fail closed')
         for area, paths in cfg['areas'].items():
-            if any(belongs(name, paths) for name in files):
-                occupied[area].append({'number': pr['number'], 'branch': pr['head']['ref']})
+            if not any(belongs(name, paths) for name in files):
+                continue
+            head = pr['head']
+            row = {'number': pr['number'], 'branch': head['ref']}
+            # Keep the scheduled overview small. Only an explicit preflight needs
+            # the revision and paths to reconcile with another contributor.
+            if area == detail_area:
+                row.update(head_repository=(head.get('repo') or {}).get('full_name'),
+                           head_sha=head.get('sha'),
+                           paths=sorted({name for name in files if belongs(name, paths)}))
+            occupied[area].append(row)
     return occupied
+
+def nul_git_paths(*args):
+    run = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), *args],
+                         capture_output=True)
+    if run.returncode:
+        raise RuntimeError(f'git {args[0]} failed; Git path evidence unavailable')
+    if run.stdout and not run.stdout.endswith(b'\0'):
+        raise RuntimeError('Incomplete Git path output')
+    return [os.fsdecode(entry) for entry in run.stdout.split(b'\0')[:-1]]
+
+
+def worktree_changed_paths():
+    # Disable rename detection: both the old and new paths appear independently.
+    # Porcelain v1 -z is root-relative, unquoted and stable across user settings.
+    rows = nul_git_paths('status', '--porcelain=v1', '-z',
+                         '--untracked-files=all', '--no-renames', '--ignore-submodules=none')
+    changed_paths = set()
+    for row in rows:
+        if len(row) < 4 or row[2] != ' ':
+            raise RuntimeError('Unexpected Git worktree status; inspect before selecting work')
+        changed_paths.add(row[3:])
+    return changed_paths
+
 
 def scan(remote=False):
     cfg = config()
-    files = git('ls-files', '-z').split('\0')
-    if not files or files == ['']:
-        raise RuntimeError('No tracked files: refusing empty discovery')
+    files = nul_git_paths('ls-tree', '-r', '--name-only', '-z', 'HEAD')
+    if not files:
+        raise RuntimeError('No committed files: refusing empty discovery')
+    worktree_paths = worktree_changed_paths()
     occupancy = pr_areas(cfg['repository'], open_prs(cfg['repository']), cfg) if remote else {}
     areas = []
     for area, paths in cfg['areas'].items():
@@ -171,24 +204,30 @@ def scan(remote=False):
         changes, error = age_and_changes(area, paths, receipt)
         hints = todo_hints(selected)
         blocked = occupancy.get(area, [])
+        worktree_count = sum(belongs(name, paths) for name in worktree_paths)
+        receipt_changed = receipt_path.relative_to(ROOT).as_posix() in worktree_paths
         status = 'NEEDS_REINSPECTION' if changes is None or changes else 'REVIEWED_UNCHANGED'
+        if worktree_count or receipt_changed:
+            status = 'WORKTREE_REVIEW_REQUIRED'
         if blocked:
             status = 'ACTIVE_PR_CHECK_BEFORE_WORK'
         score = (100 if changes is None else min(changes, 20) * 3) + min(len(hints), 6) * 2
         areas.append({'area': area, 'status': status, 'score': score, 'files': len(selected),
                       'changes_since_review': changes, 'receipt_error': error,
+                      'worktree_changes': worktree_count, 'receipt_worktree_changed': receipt_changed,
                       'active_prs': blocked, 'hints': hints})
     # A high review score never makes an occupied area available for new work.
     # Keep occupied areas visible for PR reconciliation, not fresh claims.
     if remote:
         order = {'NEEDS_REINSPECTION': 0, 'ACTIVE_PR_CHECK_BEFORE_WORK': 1,
-                 'REVIEWED_UNCHANGED': 2}
+                 'WORKTREE_REVIEW_REQUIRED': 2, 'REVIEWED_UNCHANGED': 3}
         areas.sort(key=lambda a: (order[a['status']], -a['score'], a['area']))
     else:
         areas.sort(key=lambda a: (-a['score'], a['area']))
     return {'repository': cfg['repository'], 'head': git('rev-parse', 'HEAD'),
             'mode': 'READ_ONLY_CANDIDATES_NOT_AI_TASKS', 'remote_verified': remote,
-            'areas': areas, 'warning': 'TODOs are hints, not defects. A review receipt is not a test pass.'}
+            'worktree_config_changed': CONFIG.relative_to(ROOT).as_posix() in worktree_paths,
+            'areas': areas, 'warning': 'Committed review history and current worktree state are separate. TODOs are hints, not defects. A review receipt is not a test pass.'}
 
 
 def preflight(area, branch, issue):
@@ -200,11 +239,32 @@ def preflight(area, branch, issue):
     local_base = git('rev-parse', 'origin/main')
     if remote_main != local_base:
         raise RuntimeError('Local base is stale; fetch/reconcile before claiming')
+    # A fetch updates a shared remote-tracking ref, not each worktree or
+    # existing task branch. Check the exact commits as well as the remote ref.
+    worktree_head = git('rev-parse', 'HEAD')
+    worktree_branch = git('symbolic-ref', '--quiet', '--short', 'HEAD', check=False)
+    local_head = git('show-ref', '--verify', '--hash', f'refs/heads/{branch}', check=False)
+    observed = {'remote_main': remote_main, 'worktree_head': worktree_head,
+                'target_head': local_head or None, 'worktree_branch': worktree_branch or None}
+    for head in dict.fromkeys([worktree_head, local_head or worktree_head]):
+        ancestry = subprocess.run(['git', '-C', str(ROOT), 'merge-base',
+                                   '--is-ancestor', remote_main, head], capture_output=True)
+        if ancestry.returncode == 1:
+            return {'result': 'BASE_REVIEW_REQUIRED', 'area': area, 'branch': branch,
+                    **observed, 'reason': 'Current main is not proven to be an ancestor.',
+                    'warning': 'Inspect divergence or missing history. Preserve work; for a new task use a fresh isolated branch and recheck. No automatic checkout, reset or rebase.'}
+        if ancestry.returncode != 0:
+            raise RuntimeError('Could not establish worktree/target ancestry; inspect Git history before claiming')
     prs = open_prs(repo)
-    occupied = pr_areas(repo, prs, cfg)[area]
-    foreign = [pr for pr in occupied if pr['branch'] != branch]
+    occupied = pr_areas(repo, prs, cfg, detail_area=area)[area]
+    # A name alone is not evidence that this checkout has the observed head.
+    # A missing, moved or different-worktree ref needs review.
+    foreign = [pr for pr in occupied if pr['branch'] != branch or
+               (pr.get('head_repository') or '').casefold() != repo.casefold() or
+               not local_head or pr.get('head_sha') != local_head or
+               worktree_head != local_head or worktree_branch != branch]
     if foreign:
-        return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'active_prs': foreign}
+        return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, **observed, 'active_prs': foreign}
     if issue:
         info = api(f'repos/{repo}/issues/{issue}')
         if info.get('state') != 'open' or 'pull_request' in info:
@@ -217,7 +277,7 @@ def preflight(area, branch, issue):
         if any(re.search(r'(?<!\d)#' + str(issue) + r'(?!\d)', str(p.get('body', '')) + ' ' + str(p.get('title', ''))) for p in prs):
             return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'reason': 'open-PR-references-Issue'}
     return {'result': 'NO_CONFLICT_OBSERVED_NOT_A_LOCK', 'area': area, 'branch': branch,
-            'warning': 'Nonatomic snapshot. Recheck immediately before writing; respect project-specific claim rules.'}
+            **observed, 'warning': 'Nonatomic snapshot of open PRs only. Check non-PR branches, active CI and local worktrees before writing; respect project-specific claim rules.'}
 
 
 def independent_review(base):
