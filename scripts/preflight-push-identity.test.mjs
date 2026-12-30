@@ -9,6 +9,14 @@ test('leaked profile name blocked even with no-reply mail',()=>assert.match(insp
 test('unlinked agent requires Agent suffix',()=>assert.match(inspectLocalCommit(make('test\n\nCo-authored-by: Person <ai-assisted@users.noreply.github.com>')).join(','),/Agent/));
 test('private trailer mail blocked and never emitted',()=>{const issues=inspectLocalCommit(make('test\n\nCo-authored-by: Test Agent <private@example.com>')); assert.ok(issues.length);assert.ok(!issues.join('').includes('private@example.com'));});
 test('missing co-author blocked for owner-directed Agent work',()=>assert.ok(inspectLocalCommit(make('test')).length));
+test('Git must recognize distinct Agent credit in the final trailer block',()=>{
+  const codex='Co-authored-by: Codex Agent <ai-assisted@users.noreply.github.com>';
+  const june='Co-authored-by: June Agent <ai-assisted@users.noreply.github.com>';
+  assert.deepEqual(inspectLocalCommit(make('test\n\n'+codex+'\n'+june)),[]);
+  assert.match(inspectLocalCommit(make('test\n\n'+codex+'\n\nBody paragraph')).join(','),/missing distinct Agent/);
+  assert.match(inspectLocalCommit(make('test\n\n'+codex+'\n\n'+june)).join(','),/outside the Git trailer block/);
+  assert.match(inspectLocalCommit(make('test\n\nCo-authored-by: Private Agent <private@example.com>\n\n'+june)).join(','),/non-no-reply/);
+});
 test('independent contributor must not be rewritten as owner by this mode',()=>assert.ok(inspectLocalCommit({...make(),author:{name:'Independent',email:'public@example.com'}}).length));
 test('parse exact Git metadata records',()=>assert.deepEqual(parseCommit('Eun-si123\0'+email+'\0Eun-si123\0'+email+'\0feat: test\n'),{author:{name:'Eun-si123',email},committer:{name:'Eun-si123',email},message:'feat: test\n'}));
 
@@ -47,6 +55,10 @@ test('CLI checks a long real commit range, including its last identity and ances
   assert.equal(git('rev-list','--count',base+'..HEAD'),'251');
   let r=run(base);assert.ifError(r.error);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/passed for 251 local/);
   const validTip=head;
+  const splitCredit=git('commit-tree',tree,'-p',validTip,'-m','split credit fixture','-m','Co-authored-by: Codex Agent <ai-assisted@users.noreply.github.com>','-m','Co-authored-by: June Agent <ai-assisted@users.noreply.github.com>');
+  git('update-ref','HEAD',splitCredit);
+  r=run(base);assert.ifError(r.error);assert.equal(r.status,1);assert.match(r.stderr,/outside the Git trailer block/);
+  git('update-ref','HEAD',validTip);
   head=git('commit-tree',tree,'-p',head,'-m','missing coauthor fixture');
   git('update-ref','HEAD',head);
   r=run(base);assert.ifError(r.error);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/missing distinct Agent co-author/);assert.ok(r.stderr.includes(head.slice(0,12)));assert.equal(r.stdout,'');

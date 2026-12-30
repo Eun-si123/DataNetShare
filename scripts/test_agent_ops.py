@@ -188,6 +188,22 @@ class AgentOpsTests(unittest.TestCase):
              patch.object(ops, 'open_prs', return_value=[]):
             return ops.preflight('main-code', branch, None)
 
+    def test_task_branch_accepts_literal_git_names_not_one_agent_prefix(self):
+        for branch in ('claude/glb-models', 'june/map-native-regression-leads-20261229',
+                       'feature/작업', 'topic', 'agent/' + 'a' * 130):
+            with self.subTest(branch=branch):
+                self.assertTrue(ops.task_branch_valid(branch))
+        for branch in ('', 'HEAD', 'main', '-topic', '@{-1}', 'a..b', 'a//b',
+                       'a b', 'a\0b', 'foo.lock', 'foo/', '.hidden'):
+            with self.subTest(branch=branch):
+                self.assertFalse(ops.task_branch_valid(branch))
+        base = ops.git('rev-parse', 'HEAD')
+        branch = 'june/own-task'
+        ops.git('switch', '-c', branch)
+        result = self.preflight_without_prs(branch, base)
+        self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+        self.assertEqual(result['target_head'], base)
+
     def test_preflight_detects_stale_checkout_after_fetch(self):
         old, new = self.advance_main()
         ops.git('switch', '--detach', old)
@@ -216,6 +232,81 @@ class AgentOpsTests(unittest.TestCase):
                 'commit', '-m', 'independent task')
         result = self.preflight_without_prs(branch, new)
         self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+
+    def test_open_prs_paginates_beyond_old_cap(self):
+        rows = [{'number': i} for i in range(1, 302)]
+        with patch.object(ops, 'api', side_effect=[rows[:100], rows[100:200],
+                                                  rows[200:300], rows[300:]]) as api:
+            self.assertEqual(ops.open_prs('example/repo'), rows)
+        self.assertEqual(api.call_count, 4)
+
+    def test_pr_file_list_paginates_beyond_old_cap(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        rows = [{'filename': f'outside/{i}.py'} for i in range(300)]
+        rows.append({'filename': 'src/main.py'})
+        with patch.object(ops, 'api', side_effect=[rows[:100], rows[100:200],
+                                                  rows[200:300], rows[300:],
+                                                  dict(pr, changed_files=301)]):
+            self.assertEqual(ops.pr_areas('example/repo', [pr], ops.config())['main-code'],
+                             [{'number': 42, 'branch': 'agent/other/task'}])
+
+    def test_multipage_files_reject_mixed_revision_with_equal_count(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        rows = [{'filename': f'outside/{i}.py'} for i in range(101)]
+        detail = dict(pr, changed_files=101, head={'sha': 'c' * 40})
+        with patch.object(ops, 'api', side_effect=[rows[:100], rows[100:], detail]):
+            with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
+                ops.pr_areas('example/repo', [pr], ops.config())
+
+    def test_exact_full_page_and_incomplete_or_repeated_pages(self):
+        rows = [{'number': i} for i in range(1, 301)]
+        pages = [rows[:100], rows[100:200], rows[200:]]
+        with patch.object(ops, 'api', side_effect=pages + [[]]):
+            self.assertEqual(ops.open_prs('example/repo'), rows)
+        for tail in (pages[0], RuntimeError('GitHub live read failed'), {'message': 'error'}):
+            with self.subTest(tail=type(tail)), patch.object(ops, 'api', side_effect=[pages[0], tail]):
+                with self.assertRaises(RuntimeError):
+                    ops.open_prs('example/repo')
+
+    def test_full_first_file_page_then_empty_reconciles_count(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        first = [{'filename': f'src/{i}.py'} for i in range(100)]
+        with patch.object(ops, 'api', side_effect=[first, [], dict(pr, changed_files=101)]):
+            with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
+                ops.pr_areas('example/repo', [pr], ops.config())
+        with patch.object(ops, 'api', side_effect=[first, [], dict(pr, changed_files=100)]) as api:
+            self.assertTrue(ops.pr_areas('example/repo', [pr], ops.config())['main-code'])
+        self.assertEqual(api.call_count, 3)
+        with patch.object(ops, 'api', side_effect=[first, [first[-1]]]):
+            with self.assertRaisesRegex(RuntimeError, 'repeated identity'):
+                ops.pr_areas('example/repo', [pr], ops.config())
+
+    def test_pr_file_platform_limit_requires_exact_revision_and_count(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        rows = [{'filename': f'src/{i}.py'} for i in range(3000)]
+        pages = [rows[i:i+100] for i in range(0, len(rows), 100)]
+        good = dict(pr, changed_files=3000)
+        with patch.object(ops, 'api', side_effect=pages + [good]) as api:
+            self.assertTrue(ops.pr_areas('example/repo', [pr], ops.config())['main-code'])
+        self.assertEqual(api.call_count, 31)
+        for bad in (dict(good, changed_files=3001), dict(good, head={'sha': 'c' * 40}),
+                    dict(good, base={'sha': 'c' * 40}), {'changed_files': 3000}):
+            with self.subTest(bad=bad), patch.object(ops, 'api', side_effect=pages + [bad]):
+                with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
+                    ops.pr_areas('example/repo', [pr], ops.config())
+
+    def test_issue_claim_on_later_comment_page(self):
+        old = ops.git('rev-parse', 'HEAD')
+        first = [{'id': i, 'body': 'discussion'} for i in range(1, 101)]
+        last = [{'id': 101, 'body': 'agent-claim'}]
+        with patch.object(ops, 'api', side_effect=[
+                {'commit': {'sha': old}}, [], {'state': 'open'}, first, last]):
+            self.assertEqual(ops.preflight('main-code', 'agent/main-code/new-work', 7)['result'],
+                             'CLAIM_HISTORY_CHECK_MANUALLY')
 
     def test_pr_areas_rejects_missing_or_empty_filenames(self):
         pr = {'number': 42, 'head': {'ref': 'agent/other/task'}}
