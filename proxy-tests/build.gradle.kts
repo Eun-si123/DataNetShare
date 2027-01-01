@@ -1,4 +1,4 @@
-plugins { kotlin("jvm") version "2.4.21" }
+plugins { kotlin("jvm") version "2.5.0" }
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 sourceSets {
@@ -43,6 +43,6 @@ sourceSets {
 dependencies {
     testImplementation("junit:junit:4.13.2")
     // Exercise the same QR bitstream codec used by the Android scanner/encoder.
-    testImplementation("com.google.zxing:core:3.5.4")
+    testImplementation("com.google.zxing:core:3.6.0")
 }
 tasks.test { testLogging { events("passed", "failed", "skipped"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
