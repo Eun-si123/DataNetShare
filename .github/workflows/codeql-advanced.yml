@@ -97,6 +97,6 @@ jobs:
           gradle -p proxy-tests classes --no-daemon --max-workers=2
 
       - name: Analyze and upload findings
-        uses: github/codeql-action/analyze@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/analyze@6530cf330144226370f985059ecc05a27c93ec2c # v4
         with:
           category: '/language:${{ matrix.language }}'
